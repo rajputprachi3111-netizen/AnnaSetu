@@ -1,11 +1,22 @@
+import 'dotenv/config';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { after, before, describe, it } from 'node:test';
+import { Pool } from 'pg';
 import { createApp } from '../src/app.js';
+import { buildPgPoolConfig } from '../src/db/config.js';
 import { createStore } from '../src/db/index.js';
-import { KOT_KAPURA_CENTER, SEED_IDS } from '../src/db/seedData.js';
 
 let baseUrl = '';
 let shutdown: () => Promise<void>;
+let cleanupPool: Pool;
+
+const runTag = randomUUID().slice(0, 8);
+const donorEmail = `test-donor-${runTag}@annasetu.test`;
+const ngoEmail = `test-ngo-${runTag}@annasetu.test`;
+const otherNgoEmail = `test-other-${runTag}@annasetu.test`;
+const volPhone = `+91999${String(Math.floor(1000000 + Math.random() * 8999999))}`;
+const createdUserIds: string[] = [];
 
 async function api<T = Record<string, unknown>>(
   path: string,
@@ -20,11 +31,13 @@ async function api<T = Record<string, unknown>>(
   return { status: res.status, data };
 }
 
-describe('Food Donation Connect API', () => {
+describe('AnnaSetu API Integration (PostgreSQL)', () => {
   before(async () => {
-    const store = createStore({ sqlitePath: ':memory:' });
+    cleanupPool = new Pool(buildPgPoolConfig());
+    const store = createStore();
     const appInstance = await createApp(store, { enableCron: false });
     shutdown = appInstance.shutdown;
+
     await new Promise<void>((resolve) => {
       appInstance.httpServer.listen(0, () => {
         const addr = appInstance.httpServer.address();
@@ -37,119 +50,289 @@ describe('Food Donation Connect API', () => {
   });
 
   after(async () => {
+    // Delete only records created by this test run; cascading FKs clean up orgs, listings, volunteers, pickups, and saved_items.
+    if (createdUserIds.length > 0) {
+      await cleanupPool.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [createdUserIds]);
+    }
+    await cleanupPool.query('DELETE FROM users WHERE phone = $1', [volPhone]);
+    await cleanupPool.end();
     await shutdown();
   });
 
-  it('logs in seeded donor & NGO, switches roles, and filters Kot Kapura listings', async () => {
-    const ngoLogin = await api<{ accessToken: string; user: { active_role: string } }>('/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({ contact: 'ngo@fdc.demo', password: 'demo1234' }),
-    });
-    assert.equal(ngoLogin.status, 200);
-    assert.equal(ngoLogin.data.user.active_role, 'ngo');
-    const ngoToken = ngoLogin.data.accessToken;
+  it('serves health check and rejects unauthenticated requests', async () => {
+    const health = await api<{ status: string }>('/health');
+    assert.equal(health.status, 200);
+    assert.equal(health.data.status, 'ok');
 
-    const listingsRes = await api<{ listings: { id: string; title: string; distance_meters: number }[] }>(
-      `/listings?lat=${KOT_KAPURA_CENTER.lat}&lng=${KOT_KAPURA_CENTER.lng}&radius_meters=5000&veg_only=true`,
-      { token: ngoToken }
-    );
-    assert.equal(listingsRes.status, 200);
-    assert.ok(listingsRes.data.listings.length >= 4);
-    assert.ok(listingsRes.data.listings.some((l) => l.title.includes('Dal Makhani')));
+    const unauth = await api('/listings');
+    assert.equal(unauth.status, 401);
 
-    const bulkRes = await api<{ listings: { meals_count: number }[] }>('/listings?min_meals=35', { token: ngoToken });
-    assert.ok(bulkRes.data.listings.every((l) => l.meals_count >= 35));
-
-    // Switch role to donor and back
-    const sw1 = await api<{ user: { active_role: string } }>('/users/switch-role', {
-      method: 'PATCH',
-      token: ngoToken,
-      body: JSON.stringify({ active_role: 'donor' }),
-    });
-    assert.equal(sw1.data.user.active_role, 'donor');
-
-    await api('/users/switch-role', {
-      method: 'PATCH',
-      token: ngoToken,
-      body: JSON.stringify({ active_role: 'ngo' }),
-    });
+    const notFound = await api('/does-not-exist');
+    assert.equal(notFound.status, 404);
   });
 
-  it('enforces atomic claim lock and 4-digit OTP handover verification', async () => {
+  it('registers, authenticates, refreshes tokens, manages profiles, and enforces validation', async () => {
+    const weakPw = await api('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({
+        full_name: 'Bad Pw',
+        email: `weak-${runTag}@annasetu.test`,
+        password: '123',
+        active_role: 'donor',
+      }),
+    });
+    assert.equal(weakPw.status, 400);
+
+    const donorReg = await api<{
+      user: { id: string; active_role: string; password_hash?: string };
+      accessToken: string;
+      refreshToken: string;
+    }>('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({
+        full_name: 'Integration Test Donor',
+        email: donorEmail,
+        password: 'TestPassword123!',
+        active_role: 'donor',
+        org_name: 'Test Kitchen',
+        reg_or_fssai_no: 'FSSAI-TEST-01',
+        address: 'Main Road, Kot Kapura',
+        lat: 30.5835,
+        lng: 74.8255,
+      }),
+    });
+    assert.equal(donorReg.status, 201);
+    assert.equal(donorReg.data.user.active_role, 'donor');
+    assert.equal(donorReg.data.user.password_hash, undefined);
+    createdUserIds.push(donorReg.data.user.id);
+
+    const dup = await api('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({
+        full_name: 'Dup Donor',
+        email: donorEmail,
+        password: 'TestPassword123!',
+        active_role: 'donor',
+      }),
+    });
+    assert.equal(dup.status, 409);
+
+    const badLogin = await api('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ contact: donorEmail, password: 'wrong-password' }),
+    });
+    assert.equal(badLogin.status, 401);
+
+    const goodLogin = await api<{ accessToken: string; refreshToken: string }>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ contact: donorEmail, password: 'TestPassword123!' }),
+    });
+    assert.equal(goodLogin.status, 200);
+
+    const refreshed = await api<{ accessToken: string; refreshToken: string }>('/auth/refresh', {
+      method: 'POST',
+      body: JSON.stringify({ refreshToken: goodLogin.data.refreshToken }),
+    });
+    assert.equal(refreshed.status, 200);
+    assert.ok(refreshed.data.accessToken);
+
+    const me = await api<{ user: { id: string } }>('/auth/me', {
+      token: refreshed.data.accessToken,
+    });
+    assert.equal(me.status, 200);
+    assert.equal(me.data.user.id, donorReg.data.user.id);
+
+    const orgUpdate = await api<{ organization: { name: string } }>('/users/organization', {
+      method: 'PATCH',
+      token: refreshed.data.accessToken,
+      body: JSON.stringify({
+        org_type: 'donor',
+        name: 'Test Kitchen Updated',
+        reg_or_fssai_no: 'FSSAI-TEST-02',
+        address: 'Gate 2, Kot Kapura',
+      }),
+    });
+    assert.equal(orgUpdate.status, 200);
+    assert.equal(orgUpdate.data.organization.name, 'Test Kitchen Updated');
+  });
+
+  it('runs complete donation, discovery, saved items, volunteer, atomic claim, OTP, and impact workflows', async () => {
     const donorLogin = await api<{ accessToken: string }>('/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ contact: 'donor@fdc.demo', password: 'demo1234' }),
-    });
-    const ngoLogin = await api<{ accessToken: string }>('/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({ contact: 'ngo@fdc.demo', password: 'demo1234' }),
+      body: JSON.stringify({ contact: donorEmail, password: 'TestPassword123!' }),
     });
     const donorToken = donorLogin.data.accessToken;
-    const ngoToken = ngoLogin.data.accessToken;
 
-    // Donor posts a new batch
-    const created = await api<{ listing: { id: string; title: string } }>('/listings', {
+    const ngoReg = await api<{ user: { id: string }; accessToken: string }>('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({
+        full_name: 'Integration Test NGO',
+        email: ngoEmail,
+        password: 'TestPassword123!',
+        active_role: 'ngo',
+        org_name: 'Test Seva Trust',
+        reg_or_fssai_no: 'NGO-TEST-01',
+        is_80g_verified: true,
+        address: 'Seva Complex, Kot Kapura',
+        lat: 30.5804,
+        lng: 74.8212,
+      }),
+    });
+    assert.equal(ngoReg.status, 201);
+    createdUserIds.push(ngoReg.data.user.id);
+    const ngoToken = ngoReg.data.accessToken;
+
+    const otherNgoReg = await api<{ user: { id: string }; accessToken: string }>('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({
+        full_name: 'Other Test NGO',
+        email: otherNgoEmail,
+        password: 'TestPassword123!',
+        active_role: 'ngo',
+        org_name: 'Other Trust',
+        address: 'Bypass Road, Kot Kapura',
+      }),
+    });
+    assert.equal(otherNgoReg.status, 201);
+    createdUserIds.push(otherNgoReg.data.user.id);
+    const otherNgoToken = otherNgoReg.data.accessToken;
+
+    // Volunteer validation & creation
+    const badVol = await api('/volunteers', {
+      method: 'POST',
+      token: ngoToken,
+      body: JSON.stringify({ full_name: 'Missing Contact' }),
+    });
+    assert.equal(badVol.status, 400);
+
+    const volRes = await api<{ volunteer: { id: string; is_online: boolean } }>('/volunteers', {
+      method: 'POST',
+      token: ngoToken,
+      body: JSON.stringify({ full_name: 'Test Volunteer', phone: volPhone }),
+    });
+    assert.equal(volRes.status, 201);
+    const volunteerId = volRes.data.volunteer.id;
+
+    // Cross-NGO volunteer status toggle must fail
+    const badToggle = await api(`/volunteers/${volunteerId}/status`, {
+      method: 'PATCH',
+      token: otherNgoToken,
+      body: JSON.stringify({ is_online: false }),
+    });
+    assert.equal(badToggle.status, 404);
+
+    // Donor posts a surplus listing
+    const created = await api<{ listing: { id: string; donor_org_id: string } }>('/listings', {
       method: 'POST',
       token: donorToken,
       body: JSON.stringify({
-        title: 'Chole Bhature & Lassi',
-        meals_count: 50,
+        title: 'Integration Dal & Rice',
+        meals_count: 40,
         food_category: 'veg',
         expires_in_hours: 3,
-        packaging_notes: 'Packed in insulated steel drums.',
+        packaging_notes: 'Steel containers ready.',
+        lat: 30.5835,
+        lng: 74.8255,
       }),
     });
     assert.equal(created.status, 201);
     const listingId = created.data.listing.id;
+    const donorOrgId = created.data.listing.donor_org_id;
 
-    // Concurrent claims: only one succeeds, second returns 409
+    // Location-based discovery uses PostgreSQL haversine_meters()
+    const feed = await api<{ listings: { id: string; distance_meters: number }[] }>(
+      '/listings?lat=30.5804&lng=74.8212&radius_meters=5000&veg_only=true&min_meals=30',
+      { token: ngoToken }
+    );
+    assert.equal(feed.status, 200);
+    const found = feed.data.listings.find((l) => l.id === listingId);
+    assert.ok(found);
+    assert.ok(found.distance_meters > 400 && found.distance_meters < 700);
+
+    // Save listing & favorite donor
+    const saveListing = await api<{ saved: boolean }>('/saved/toggle', {
+      method: 'POST',
+      token: ngoToken,
+      body: JSON.stringify({ listing_id: listingId }),
+    });
+    assert.equal(saveListing.data.saved, true);
+
+    const saveDonor = await api<{ saved: boolean }>('/saved/toggle', {
+      method: 'POST',
+      token: ngoToken,
+      body: JSON.stringify({ favorited_donor_org_id: donorOrgId }),
+    });
+    assert.equal(saveDonor.data.saved, true);
+
+    const saved = await api<{
+      bookmarked_listings: { id: string }[];
+      favorite_donors: { id: string }[];
+    }>('/saved', { token: ngoToken });
+    assert.equal(saved.status, 200);
+    assert.ok(saved.data.bookmarked_listings.some((l) => l.id === listingId));
+    assert.ok(saved.data.favorite_donors.some((d) => d.id === donorOrgId));
+
+    // Concurrent atomic claim lock: exactly one succeeds (201) and one gets 409
     const [c1, c2] = await Promise.all([
       api<{ pickup: { id: string; order_code: string; handover_otp: string } }>(`/listings/${listingId}/claim`, {
         method: 'POST',
         token: ngoToken,
-        body: JSON.stringify({ volunteer_id: SEED_IDS.volunteers.preet }),
+        body: JSON.stringify({ volunteer_id: volunteerId }),
       }),
       api(`/listings/${listingId}/claim`, {
         method: 'POST',
-        token: ngoToken,
-        body: JSON.stringify({ volunteer_id: SEED_IDS.volunteers.harpreet }),
+        token: otherNgoToken,
+        body: JSON.stringify({}),
       }),
     ]);
+    assert.deepEqual([c1.status, c2.status].sort((a, b) => a - b), [201, 409]);
 
-    const statuses = [c1.status, c2.status].sort((a, b) => a - b);
-    assert.deepEqual(statuses, [201, 409]);
+    const winner = c1.status === 201 ? c1 : (c2 as { status: number; data: { pickup: { id: string; order_code: string; handover_otp: string } } });
+    const winnerToken = c1.status === 201 ? ngoToken : otherNgoToken;
+    const outsiderToken = c1.status === 201 ? otherNgoToken : ngoToken;
+    const pickup = winner.data.pickup;
 
-    const pickup = c1.status === 201 ? c1.data.pickup : (c2.data as { pickup: { id: string; order_code: string; handover_otp: string } }).pickup;
-    assert.match(pickup.order_code, /^FDC-\d{4}$/);
-    assert.match(pickup.handover_otp, /^\d{4}$/);
+    // Cross-organization OTP verification is forbidden (403)
+    const forbidden = await api(`/pickups/${pickup.id}/verify-otp`, {
+      method: 'POST',
+      token: outsiderToken,
+      body: JSON.stringify({ otp: pickup.handover_otp }),
+    });
+    assert.equal(forbidden.status, 403);
 
-    // Wrong OTP fails with 400
-    const badOtp = await api(`/pickups/${pickup.id}/verify-otp`, {
+    // Wrong OTP fails (400)
+    const wrongOtp = await api(`/pickups/${pickup.id}/verify-otp`, {
       method: 'POST',
       token: donorToken,
-      body: JSON.stringify({ otp: '0000' === pickup.handover_otp ? '9999' : '0000' }),
+      body: JSON.stringify({ otp: pickup.handover_otp === '0000' ? '9999' : '0000' }),
     });
-    assert.equal(badOtp.status, 400);
+    assert.equal(wrongOtp.status, 400);
 
-    // Correct OTP completes handover
-    const goodOtp = await api<{ pickup: { listing_status: string; completed_at: string } }>(
+    // Resend OTP works and donor verifies new OTP
+    const resent = await api<{ pickup: { handover_otp: string } }>(`/pickups/${pickup.id}/resend-otp`, {
+      method: 'POST',
+      token: winnerToken,
+    });
+    assert.equal(resent.status, 200);
+
+    const verified = await api<{ pickup: { listing_status: string; completed_at: string } }>(
       `/pickups/${pickup.id}/verify-otp`,
       {
         method: 'POST',
         token: donorToken,
-        body: JSON.stringify({ otp: pickup.handover_otp }),
+        body: JSON.stringify({ otp: resent.data.pickup.handover_otp }),
       }
     );
-    assert.equal(goodOtp.status, 200);
-    assert.equal(goodOtp.data.pickup.listing_status, 'completed');
-    assert.ok(goodOtp.data.pickup.completed_at);
+    assert.equal(verified.status, 200);
+    assert.equal(verified.data.pickup.listing_status, 'completed');
+    assert.ok(verified.data.pickup.completed_at);
 
-    // Impact reflects rescued meals
+    // Impact summary reflects real rescued meals from PostgreSQL
     const impact = await api<{ summary: { meals_rescued: number; co2_saved_kg: number } }>('/impact/summary', {
-      token: ngoToken,
+      token: winnerToken,
     });
     assert.equal(impact.status, 200);
-    assert.ok(impact.data.summary.meals_rescued >= 95);
-    assert.equal(impact.data.summary.co2_saved_kg, Number((impact.data.summary.meals_rescued * 2.5).toFixed(1)));
+    assert.equal(impact.data.summary.meals_rescued, 40);
+    assert.equal(impact.data.summary.co2_saved_kg, 100);
   });
 });
