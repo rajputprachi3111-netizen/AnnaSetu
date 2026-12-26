@@ -13,7 +13,6 @@ import { setupSocket } from './socket.js';
 
 export async function createApp(store: Store, options?: { enableCron?: boolean }) {
   await store.init();
-  await store.seed();
 
   const app = express();
   const httpServer = http.createServer(app);

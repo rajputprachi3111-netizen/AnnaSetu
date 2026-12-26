@@ -1,8 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { Pool } from 'pg';
+import { Pool, type PoolConfig } from 'pg';
+import { formatPgTarget } from './config.js';
+import { runMigrations } from './migrate.js';
 import type {
   FoodListingView,
   ImpactSummary,
@@ -16,27 +15,46 @@ import type {
 import { KOT_KAPURA_CENTER } from './seedData.js';
 import type { ClaimResult, CreateListingInput, CreateUserInput, ListingFilter, Store } from './store.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-
 export class PgStore implements Store {
   private pool: Pool;
+  private target: string;
 
-  constructor(connectionString: string) {
-    this.pool = new Pool({ connectionString });
+  constructor(configOrUrl: PoolConfig | string) {
+    if (typeof configOrUrl === 'string') {
+      this.pool = new Pool({
+        connectionString: configOrUrl,
+        max: 10,
+        idleTimeoutMillis: 30_000,
+        connectionTimeoutMillis: 5_000,
+      });
+      this.target = 'DATABASE_URL';
+    } else {
+      this.pool = new Pool(configOrUrl);
+      this.target = formatPgTarget(configOrUrl);
+    }
+
+    this.pool.on('error', (err) => {
+      console.error(`Unexpected PostgreSQL pool error (${this.target}):`, err.message);
+    });
   }
 
   async init(): Promise<void> {
-    const schemaPath = path.resolve(__dirname, '../../sql/001_schema.sql');
-    const sql = fs.readFileSync(schemaPath, 'utf8');
-    await this.pool.query(sql);
+    try {
+      await this.pool.query('SELECT 1');
+    } catch (err) {
+      throw new Error(
+        `Failed to connect to PostgreSQL (${this.target}): ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+    const executed = await runMigrations(this.pool);
+    if (executed.length > 0) {
+      console.log(`Applied ${executed.length} PostgreSQL migration(s): ${executed.join(', ')}`);
+    }
+    console.log(`Connected to PostgreSQL (${this.target}).`);
   }
 
   async seed(): Promise<void> {
-    const { rows } = await this.pool.query('SELECT COUNT(*)::int AS cnt FROM users');
-    if (rows[0].cnt > 0) return;
-    const seedPath = path.resolve(__dirname, '../../sql/002_seed.sql');
-    const sql = fs.readFileSync(seedPath, 'utf8');
-    await this.pool.query(sql);
+    // Seeding is intentionally disabled so fake/sample records are not inserted automatically.
   }
 
   async close(): Promise<void> {
@@ -103,8 +121,8 @@ export class PgStore implements Store {
       const lat = input.lat ?? KOT_KAPURA_CENTER.lat;
       const lng = input.lng ?? KOT_KAPURA_CENTER.lng;
       await client.query(
-        `INSERT INTO organizations (id, owner_id, org_type, name, reg_or_fssai_no, is_80g_verified, address, city, location)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, ST_SetSRID(ST_MakePoint($9, $10), 4326)::geography)`,
+        `INSERT INTO organizations (id, owner_id, org_type, name, reg_or_fssai_no, is_80g_verified, address, city, lat, lng)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
         [
           randomUUID(),
           userId,
@@ -114,8 +132,8 @@ export class PgStore implements Store {
           primaryType === 'ngo' && Boolean(input.is_80g_verified),
           input.address || 'Main Road, Kot Kapura',
           input.city || 'Kot Kapura',
-          lng,
           lat,
+          lng,
         ]
       );
       await client.query('COMMIT');
@@ -139,8 +157,8 @@ export class PgStore implements Store {
         const orgs = await this.getUserOrganizations(userId);
         const seedOrg = orgs[0];
         await this.pool.query(
-          `INSERT INTO organizations (id, owner_id, org_type, name, reg_or_fssai_no, is_80g_verified, address, city, location)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, ST_SetSRID(ST_MakePoint($9, $10), 4326)::geography)`,
+          `INSERT INTO organizations (id, owner_id, org_type, name, reg_or_fssai_no, is_80g_verified, address, city, lat, lng)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
           [
             randomUUID(),
             userId,
@@ -150,8 +168,8 @@ export class PgStore implements Store {
             role === 'ngo',
             seedOrg?.address ?? 'Kot Kapura, Punjab',
             seedOrg?.city ?? 'Kot Kapura',
-            seedOrg?.lng ?? KOT_KAPURA_CENTER.lng,
             seedOrg?.lat ?? KOT_KAPURA_CENTER.lat,
+            seedOrg?.lng ?? KOT_KAPURA_CENTER.lng,
           ]
         );
       }
@@ -161,8 +179,7 @@ export class PgStore implements Store {
 
   async getUserOrganizations(userId: string): Promise<OrganizationRecord[]> {
     const { rows } = await this.pool.query(
-      `SELECT *, ST_Y(location::geometry) AS lat, ST_X(location::geometry) AS lng
-       FROM organizations WHERE owner_id = $1 ORDER BY created_at ASC`,
+      'SELECT * FROM organizations WHERE owner_id = $1 ORDER BY created_at ASC',
       [userId]
     );
     return rows.map((r) => this.mapOrg(r));
@@ -170,8 +187,7 @@ export class PgStore implements Store {
 
   async getPrimaryOrganization(userId: string, orgType: OrgType): Promise<OrganizationRecord | null> {
     const { rows } = await this.pool.query(
-      `SELECT *, ST_Y(location::geometry) AS lat, ST_X(location::geometry) AS lng
-       FROM organizations WHERE owner_id = $1 AND org_type = $2 LIMIT 1`,
+      'SELECT * FROM organizations WHERE owner_id = $1 AND org_type = $2 LIMIT 1',
       [userId, orgType]
     );
     return rows[0] ? this.mapOrg(rows[0]) : null;
@@ -197,7 +213,7 @@ export class PgStore implements Store {
       await this.pool.query(
         `UPDATE organizations
          SET name = $1, reg_or_fssai_no = $2, is_80g_verified = $3, address = $4, city = $5,
-             location = ST_SetSRID(ST_MakePoint($6, $7), 4326)::geography
+             lat = $6, lng = $7
          WHERE id = $8`,
         [
           input.name,
@@ -205,16 +221,16 @@ export class PgStore implements Store {
           input.is_80g_verified ?? existing.is_80g_verified,
           input.address,
           input.city ?? existing.city,
-          lng,
           lat,
+          lng,
           existing.id,
         ]
       );
       return (await this.getPrimaryOrganization(userId, input.org_type))!;
     }
     await this.pool.query(
-      `INSERT INTO organizations (id, owner_id, org_type, name, reg_or_fssai_no, is_80g_verified, address, city, location)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, ST_SetSRID(ST_MakePoint($9, $10), 4326)::geography)`,
+      `INSERT INTO organizations (id, owner_id, org_type, name, reg_or_fssai_no, is_80g_verified, address, city, lat, lng)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
       [
         randomUUID(),
         userId,
@@ -224,8 +240,8 @@ export class PgStore implements Store {
         Boolean(input.is_80g_verified),
         input.address,
         input.city ?? 'Kot Kapura',
-        lng,
         lat,
+        lng,
       ]
     );
     return (await this.getPrimaryOrganization(userId, input.org_type))!;
@@ -265,11 +281,11 @@ export class PgStore implements Store {
 
     let distExpr = 'NULL::double precision AS distance_meters';
     if (hasCoords) {
-      params.push(filter.lng, filter.lat);
-      distExpr = `ST_Distance(l.location, ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography) AS distance_meters`;
+      params.push(filter.lat, filter.lng);
+      distExpr = `haversine_meters(l.lat, l.lng, $1, $2) AS distance_meters`;
       if (filter.radius_meters) {
         params.push(filter.radius_meters);
-        where.push(`ST_DWithin(l.location, ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography, $${params.length})`);
+        where.push(`haversine_meters(l.lat, l.lng, $1, $2) <= $${params.length}`);
       }
     }
 
@@ -311,7 +327,7 @@ export class PgStore implements Store {
     }
 
     const sql = `
-      SELECT l.*, ST_Y(l.location::geometry) AS lat, ST_X(l.location::geometry) AS lng,
+      SELECT l.*,
              o.name AS donor_name, o.reg_or_fssai_no AS donor_fssai,
              u.rating AS donor_rating, u.is_verified AS donor_verified, u.phone AS donor_phone,
              ${distExpr}, ${savedSelect}
@@ -337,7 +353,7 @@ export class PgStore implements Store {
       `;
     }
     const { rows } = await this.pool.query(
-      `SELECT l.*, ST_Y(l.location::geometry) AS lat, ST_X(l.location::geometry) AS lng,
+      `SELECT l.*,
               o.name AS donor_name, o.reg_or_fssai_no AS donor_fssai,
               u.rating AS donor_rating, u.is_verified AS donor_verified, u.phone AS donor_phone,
               NULL::double precision AS distance_meters, ${savedSelect}
@@ -353,8 +369,8 @@ export class PgStore implements Store {
   async createListing(input: CreateListingInput): Promise<FoodListingView> {
     const id = randomUUID();
     await this.pool.query(
-      `INSERT INTO food_listings (id, donor_org_id, title, meals_count, food_category, packaging_notes, image_url, pickup_address, location, expires_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, ST_SetSRID(ST_MakePoint($9, $10), 4326)::geography, $11)`,
+      `INSERT INTO food_listings (id, donor_org_id, title, meals_count, food_category, packaging_notes, image_url, pickup_address, lat, lng, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
       [
         id,
         input.donor_org_id,
@@ -364,8 +380,8 @@ export class PgStore implements Store {
         input.packaging_notes,
         input.image_url ?? null,
         input.pickup_address,
-        input.lng,
         input.lat,
+        input.lng,
         input.expires_at,
       ]
     );
@@ -454,13 +470,13 @@ export class PgStore implements Store {
     return `
       SELECT p.*,
              ngo.name AS ngo_name, ngo.is_80g_verified AS ngo_80g_verified,
-             ST_Y(v.current_location::geometry) AS volunteer_lat,
-             ST_X(v.current_location::geometry) AS volunteer_lng,
+             v.current_lat AS volunteer_lat,
+             v.current_lng AS volunteer_lng,
              vu.full_name AS volunteer_name, vu.phone AS volunteer_phone,
              l.title AS listing_title, l.meals_count, l.food_category, l.packaging_notes,
              l.pickup_address,
-             ST_Y(l.location::geometry) AS listing_lat,
-             ST_X(l.location::geometry) AS listing_lng,
+             l.lat AS listing_lat,
+             l.lng AS listing_lng,
              l.status AS listing_status,
              l.donor_org_id, dorg.name AS donor_name, du.phone AS donor_phone
       FROM pickups p
@@ -542,9 +558,13 @@ export class PgStore implements Store {
   async listVolunteers(ngoOrgId: string): Promise<VolunteerView[]> {
     const { rows } = await this.pool.query(
       `SELECT v.id, v.user_id, v.ngo_id, v.is_online, v.last_ping,
-              ST_Y(v.current_location::geometry) AS lat,
-              ST_X(v.current_location::geometry) AS lng,
-              ST_Distance(v.current_location, ngo.location) AS distance_meters,
+              v.current_lat AS lat,
+              v.current_lng AS lng,
+              CASE
+                WHEN v.current_lat IS NOT NULL AND v.current_lng IS NOT NULL
+                THEN haversine_meters(v.current_lat, v.current_lng, ngo.lat, ngo.lng)
+                ELSE NULL
+              END AS distance_meters,
               u.full_name, u.phone, u.email, u.rating
        FROM volunteers v
        JOIN users u ON u.id = v.user_id
@@ -586,9 +606,9 @@ export class PgStore implements Store {
         [userId, input.full_name, input.email ?? null, input.phone ?? null]
       );
       await client.query(
-        `INSERT INTO volunteers (id, user_id, ngo_id, is_online, current_location, last_ping)
-         VALUES ($1, $2, $3, TRUE, ST_SetSRID(ST_MakePoint($4, $5), 4326)::geography, NOW())`,
-        [volId, userId, ngoOrgId, lng, lat]
+        `INSERT INTO volunteers (id, user_id, ngo_id, is_online, current_lat, current_lng, last_ping)
+         VALUES ($1, $2, $3, TRUE, $4, $5, NOW())`,
+        [volId, userId, ngoOrgId, lat, lng]
       );
       await client.query('COMMIT');
     } catch (err) {
@@ -613,8 +633,8 @@ export class PgStore implements Store {
 
   async updateVolunteerLocation(volunteerId: string, lat: number, lng: number): Promise<VolunteerView | null> {
     const { rows } = await this.pool.query(
-      'UPDATE volunteers SET current_location = ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography, last_ping = NOW() WHERE id = $3 RETURNING ngo_id',
-      [lng, lat, volunteerId]
+      'UPDATE volunteers SET current_lat = $1, current_lng = $2, last_ping = NOW() WHERE id = $3 RETURNING ngo_id',
+      [lat, lng, volunteerId]
     );
     if (!rows[0]) return null;
     const list = await this.listVolunteers(String(rows[0].ngo_id));
@@ -626,7 +646,7 @@ export class PgStore implements Store {
     favorite_donors: (OrganizationRecord & { active_listings_count: number })[];
   }> {
     const { rows: listingRows } = await this.pool.query(
-      `SELECT l.*, ST_Y(l.location::geometry) AS lat, ST_X(l.location::geometry) AS lng,
+      `SELECT l.*,
               o.name AS donor_name, o.reg_or_fssai_no AS donor_fssai,
               u.rating AS donor_rating, u.is_verified AS donor_verified, u.phone AS donor_phone,
               NULL::double precision AS distance_meters, TRUE AS is_bookmarked,
@@ -641,7 +661,7 @@ export class PgStore implements Store {
     );
 
     const { rows: donorRows } = await this.pool.query(
-      `SELECT o.*, ST_Y(o.location::geometry) AS lat, ST_X(o.location::geometry) AS lng,
+      `SELECT o.*,
               (SELECT COUNT(*)::int FROM food_listings fl WHERE fl.donor_org_id = o.id AND fl.status = 'available') AS active_listings_count
        FROM saved_items s
        JOIN organizations o ON o.id = s.favorited_donor_org_id
