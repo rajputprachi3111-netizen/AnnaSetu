@@ -1,8 +1,10 @@
 import bcrypt from 'bcryptjs';
 import { Router } from 'express';
+import type { PgStore } from '../db/pgStore.js';
 import type { Store } from '../db/store.js';
 import { createAuthMiddleware, signTokens, verifyRefreshToken } from '../middleware/auth.js';
 import type { UserRecord, UserRole } from '../types.js';
+import { isPgErrorCode } from '../utils/validation.js';
 
 function sanitizeUser(user: UserRecord) {
   const { password_hash: _, ...safe } = user;
@@ -128,6 +130,67 @@ export function createAuthRouter(store: Store) {
   router.get('/auth/me', requireAuth, async (req, res) => {
     const organizations = await store.getUserOrganizations(req.user!.id);
     res.json({ user: sanitizeUser(req.user!), organizations });
+  });
+
+  router.post('/auth/logout', requireAuth, (_req, res) => {
+    res.json({ success: true, message: 'Logged out successfully' });
+  });
+
+  router.patch('/auth/change-password', requireAuth, async (req, res) => {
+    try {
+      const { current_password, new_password } = req.body ?? {};
+      if (!current_password || !new_password) {
+        res.status(400).json({ error: 'current_password and new_password are required' });
+        return;
+      }
+      if (String(new_password).length < 6) {
+        res.status(400).json({ error: 'New password must be at least 6 characters' });
+        return;
+      }
+      const valid = await bcrypt.compare(String(current_password), req.user!.password_hash);
+      if (!valid) {
+        res.status(401).json({ error: 'Current password is incorrect' });
+        return;
+      }
+      const pgStore = store as PgStore;
+      const newHash = await bcrypt.hash(String(new_password), 10);
+      await pgStore.updateUserPassword(req.user!.id, newHash);
+      res.json({ success: true, message: 'Password updated successfully' });
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  router.get('/users/profile', requireAuth, async (req, res) => {
+    const organizations = await store.getUserOrganizations(req.user!.id);
+    res.json({ user: sanitizeUser(req.user!), organizations });
+  });
+
+  router.patch('/users/profile', requireAuth, async (req, res) => {
+    try {
+      const { full_name, phone, fcm_token } = req.body ?? {};
+      if (full_name !== undefined && !String(full_name).trim()) {
+        res.status(400).json({ error: 'full_name cannot be empty' });
+        return;
+      }
+      const pgStore = store as PgStore;
+      const updated = await pgStore.updateUserProfile(req.user!.id, {
+        full_name: full_name !== undefined ? String(full_name).trim() : undefined,
+        phone: phone !== undefined ? (phone ? String(phone).trim() : null) : undefined,
+        fcm_token: fcm_token !== undefined ? (fcm_token ? String(fcm_token).trim() : null) : undefined,
+      });
+      res.json({ user: sanitizeUser(updated!) });
+    } catch (err) {
+      if (isPgErrorCode(err, '23505')) {
+        res.status(409).json({ error: 'Phone number is already associated with another account' });
+        return;
+      }
+      if (isPgErrorCode(err, '23514')) {
+        res.status(400).json({ error: 'Account must keep either an email or phone number' });
+        return;
+      }
+      res.status(500).json({ error: (err as Error).message });
+    }
   });
 
   router.patch('/users/switch-role', requireAuth, async (req, res) => {

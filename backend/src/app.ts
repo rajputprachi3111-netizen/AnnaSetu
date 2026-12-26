@@ -6,6 +6,7 @@ import { startExpiryCron } from './jobs/expiryCron.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createImpactRouter } from './routes/impact.js';
 import { createListingsRouter } from './routes/listings.js';
+import { createOrganizationsRouter } from './routes/organizations.js';
 import { createPickupsRouter } from './routes/pickups.js';
 import { createSavedRouter } from './routes/saved.js';
 import { createVolunteersRouter } from './routes/volunteers.js';
@@ -33,6 +34,7 @@ export async function createApp(store: Store, options?: { enableCron?: boolean }
   });
 
   app.use('/api', createAuthRouter(store));
+  app.use('/api', createOrganizationsRouter(store));
   app.use('/api', createListingsRouter(store, hub));
   app.use('/api', createPickupsRouter(store, hub));
   app.use('/api', createVolunteersRouter(store));

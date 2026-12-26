@@ -1,8 +1,10 @@
 import { Router } from 'express';
+import type { PgStore } from '../db/pgStore.js';
 import type { Store } from '../db/store.js';
 import { createAuthMiddleware } from '../middleware/auth.js';
 import type { RealtimeHub } from '../socket.js';
 import { generateOtp4, haversineMeters } from '../utils/geo.js';
+import { isValidUuid } from '../utils/validation.js';
 
 export function createPickupsRouter(store: Store, hub: RealtimeHub) {
   const router = Router();
@@ -23,6 +25,65 @@ export function createPickupsRouter(store: Store, hub: RealtimeHub) {
       res.json({ pickups });
     } catch (err) {
       res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  router.get('/pickups/:id', requireAuth, async (req, res) => {
+    try {
+      const id = String(req.params.id);
+      if (!isValidUuid(id)) {
+        res.status(400).json({ error: 'Invalid pickup ID format' });
+        return;
+      }
+      const access = await assertPickupAccess(id, req.user!.id);
+      if (access === 'not_found') {
+        res.status(404).json({ error: 'Pickup not found' });
+        return;
+      }
+      if (access === 'forbidden') {
+        res.status(403).json({ error: 'Not authorized to view this pickup' });
+        return;
+      }
+      const pickup = await store.getPickupById(id);
+      res.json({ pickup });
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  router.patch('/pickups/:id/assign-volunteer', requireAuth, async (req, res) => {
+    try {
+      const id = String(req.params.id);
+      if (!isValidUuid(id)) {
+        res.status(400).json({ error: 'Invalid pickup ID format' });
+        return;
+      }
+      const ngoOrg = await store.getPrimaryOrganization(req.user!.id, 'ngo');
+      if (!ngoOrg) {
+        res.status(403).json({ error: 'NGO organization required to assign volunteers' });
+        return;
+      }
+      const { volunteer_id } = req.body ?? {};
+      if (volunteer_id && !isValidUuid(String(volunteer_id))) {
+        res.status(400).json({ error: 'Invalid volunteer_id format' });
+        return;
+      }
+      const pgStore = store as PgStore;
+      const pickup = await pgStore.assignVolunteerToPickup(
+        id,
+        ngoOrg.id,
+        volunteer_id ? String(volunteer_id) : null
+      );
+      hub.emitPickupStatusChanged({
+        pickup_id: pickup.id,
+        listing_id: pickup.listing_id,
+        status: pickup.listing_status,
+        pickup,
+      });
+      res.json({ pickup });
+    } catch (err) {
+      const status = (err as { status?: number }).status || 500;
+      res.status(status).json({ error: (err as Error).message });
     }
   });
 

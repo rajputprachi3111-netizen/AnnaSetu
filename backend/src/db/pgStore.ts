@@ -775,6 +775,274 @@ export class PgStore implements Store {
     };
   }
 
+  async updateUserProfile(
+    userId: string,
+    input: { full_name?: string; phone?: string | null; fcm_token?: string | null }
+  ): Promise<UserRecord | null> {
+    const sets: string[] = [];
+    const params: unknown[] = [];
+    if (input.full_name !== undefined) {
+      params.push(input.full_name);
+      sets.push(`full_name = $${params.length}`);
+    }
+    if (input.phone !== undefined) {
+      params.push(input.phone);
+      sets.push(`phone = $${params.length}`);
+    }
+    if (input.fcm_token !== undefined) {
+      params.push(input.fcm_token);
+      sets.push(`fcm_token = $${params.length}`);
+    }
+    if (sets.length === 0) return this.findUserById(userId);
+    params.push(userId);
+    await this.pool.query(`UPDATE users SET ${sets.join(', ')} WHERE id = $${params.length}`, params);
+    return this.findUserById(userId);
+  }
+
+  async updateUserPassword(userId: string, passwordHash: string): Promise<void> {
+    await this.pool.query('UPDATE users SET password_hash = $1 WHERE id = $2', [passwordHash, userId]);
+  }
+
+  async listOrganizations(filter: {
+    org_type?: OrgType;
+    city?: string;
+    search?: string;
+    lat?: number;
+    lng?: number;
+    radius_meters?: number;
+  }): Promise<(OrganizationRecord & { distance_meters: number | null; active_listings_count: number })[]> {
+    const params: unknown[] = [];
+    const where: string[] = [];
+    const hasCoords = filter.lat !== undefined && filter.lng !== undefined;
+
+    let distExpr = 'NULL::double precision AS distance_meters';
+    if (hasCoords) {
+      params.push(filter.lat, filter.lng);
+      distExpr = `haversine_meters(o.lat, o.lng, $1, $2) AS distance_meters`;
+      if (filter.radius_meters) {
+        params.push(filter.radius_meters);
+        where.push(`haversine_meters(o.lat, o.lng, $1, $2) <= $${params.length}`);
+      }
+    }
+    if (filter.org_type) {
+      params.push(filter.org_type);
+      where.push(`o.org_type = $${params.length}`);
+    }
+    if (filter.city) {
+      params.push(`%${filter.city.trim()}%`);
+      where.push(`o.city ILIKE $${params.length}`);
+    }
+    if (filter.search) {
+      params.push(`%${filter.search.trim()}%`);
+      const idx = params.length;
+      where.push(`(o.name ILIKE $${idx} OR o.address ILIKE $${idx} OR o.city ILIKE $${idx})`);
+    }
+
+    const { rows } = await this.pool.query(
+      `SELECT o.*, ${distExpr},
+              (SELECT COUNT(*)::int FROM food_listings fl WHERE fl.donor_org_id = o.id AND fl.status = 'available') AS active_listings_count
+       FROM organizations o
+       ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+       ORDER BY ${hasCoords ? 'distance_meters ASC,' : ''} o.created_at DESC`,
+      params
+    );
+
+    return rows.map((r) => ({
+      ...this.mapOrg(r),
+      distance_meters:
+        r.distance_meters !== null && r.distance_meters !== undefined
+          ? Math.round(Number(r.distance_meters))
+          : null,
+      active_listings_count: Number(r.active_listings_count ?? 0),
+    }));
+  }
+
+  async getOrganizationById(
+    id: string
+  ): Promise<(OrganizationRecord & { active_listings_count: number }) | null> {
+    const { rows } = await this.pool.query(
+      `SELECT o.*,
+              (SELECT COUNT(*)::int FROM food_listings fl WHERE fl.donor_org_id = o.id AND fl.status = 'available') AS active_listings_count
+       FROM organizations o
+       WHERE o.id = $1 LIMIT 1`,
+      [id]
+    );
+    if (!rows[0]) return null;
+    return {
+      ...this.mapOrg(rows[0]),
+      active_listings_count: Number(rows[0].active_listings_count ?? 0),
+    };
+  }
+
+  async updateListing(
+    listingId: string,
+    donorOrgId: string,
+    input: {
+      title?: string;
+      meals_count?: number;
+      food_category?: 'veg' | 'non_veg';
+      packaging_notes?: string;
+      pickup_address?: string;
+      expires_at?: string;
+      status?: 'available' | 'cancelled';
+    }
+  ): Promise<FoodListingView | null> {
+    const sets: string[] = [];
+    const params: unknown[] = [];
+
+    if (input.title !== undefined) {
+      params.push(input.title);
+      sets.push(`title = $${params.length}`);
+    }
+    if (input.meals_count !== undefined) {
+      params.push(input.meals_count);
+      sets.push(`meals_count = $${params.length}`);
+    }
+    if (input.food_category !== undefined) {
+      params.push(input.food_category);
+      sets.push(`food_category = $${params.length}`);
+    }
+    if (input.packaging_notes !== undefined) {
+      params.push(input.packaging_notes);
+      sets.push(`packaging_notes = $${params.length}`);
+    }
+    if (input.pickup_address !== undefined) {
+      params.push(input.pickup_address);
+      sets.push(`pickup_address = $${params.length}`);
+    }
+    if (input.expires_at !== undefined) {
+      params.push(input.expires_at);
+      sets.push(`expires_at = $${params.length}`);
+    }
+    if (input.status !== undefined) {
+      params.push(input.status);
+      sets.push(`status = $${params.length}`);
+    }
+
+    if (sets.length === 0) return this.getListingById(listingId);
+
+    params.push(listingId, donorOrgId);
+    const { rowCount } = await this.pool.query(
+      `UPDATE food_listings SET ${sets.join(', ')}
+       WHERE id = $${params.length - 1} AND donor_org_id = $${params.length}
+         AND status IN ('available', 'cancelled')`,
+      params
+    );
+    if (!rowCount) return null;
+    return this.getListingById(listingId);
+  }
+
+  async deleteListing(listingId: string, donorOrgId: string): Promise<'deleted' | 'not_found' | 'conflict'> {
+    const { rows } = await this.pool.query(
+      'SELECT donor_org_id, status FROM food_listings WHERE id = $1 LIMIT 1',
+      [listingId]
+    );
+    if (!rows[0] || String(rows[0].donor_org_id) !== donorOrgId) return 'not_found';
+    if (rows[0].status !== 'available' && rows[0].status !== 'cancelled' && rows[0].status !== 'expired') {
+      return 'conflict';
+    }
+    await this.pool.query('DELETE FROM food_listings WHERE id = $1 AND donor_org_id = $2', [
+      listingId,
+      donorOrgId,
+    ]);
+    return 'deleted';
+  }
+
+  async assignVolunteerToPickup(
+    pickupId: string,
+    ngoOrgId: string,
+    volunteerId: string | null
+  ): Promise<PickupView> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const { rows: pickupRows } = await client.query(
+        'SELECT id, listing_id, ngo_org_id FROM pickups WHERE id = $1 FOR UPDATE',
+        [pickupId]
+      );
+      if (!pickupRows[0]) throw Object.assign(new Error('Pickup not found'), { status: 404 });
+      if (String(pickupRows[0].ngo_org_id) !== ngoOrgId) {
+        throw Object.assign(new Error('Not authorized to modify this pickup'), { status: 403 });
+      }
+      if (volunteerId) {
+        const { rows: volRows } = await client.query(
+          'SELECT id FROM volunteers WHERE id = $1 AND ngo_id = $2 LIMIT 1',
+          [volunteerId, ngoOrgId]
+        );
+        if (!volRows[0]) {
+          throw Object.assign(new Error('Volunteer not found in your NGO'), { status: 404 });
+        }
+      }
+      await client.query('UPDATE pickups SET volunteer_id = $1 WHERE id = $2', [volunteerId, pickupId]);
+      if (volunteerId) {
+        await client.query(
+          "UPDATE food_listings SET status = 'en_route' WHERE id = $1 AND status = 'claimed'",
+          [pickupRows[0].listing_id]
+        );
+      }
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+    return (await this.getPickupById(pickupId))!;
+  }
+
+  async getVolunteerPickups(volunteerId: string, ngoOrgId: string): Promise<PickupView[]> {
+    const { rows } = await this.pool.query(
+      `${this.basePickupSelect()}
+       WHERE p.volunteer_id = $1 AND p.ngo_org_id = $2
+       ORDER BY p.claimed_at DESC`,
+      [volunteerId, ngoOrgId]
+    );
+    return rows.map((r) => this.mapPickupRow(r));
+  }
+
+  async getDashboardStats(): Promise<{
+    total_users: number;
+    total_organizations: number;
+    total_ngos: number;
+    total_donors: number;
+    total_listings: number;
+    available_listings: number;
+    pending_pickups: number;
+    completed_pickups: number;
+    active_volunteers: number;
+    total_meals_rescued: number;
+    co2_saved_kg: number;
+  }> {
+    const { rows } = await this.pool.query(`
+      SELECT
+        (SELECT COUNT(*)::int FROM users) AS total_users,
+        (SELECT COUNT(*)::int FROM organizations) AS total_organizations,
+        (SELECT COUNT(*)::int FROM organizations WHERE org_type = 'ngo') AS total_ngos,
+        (SELECT COUNT(*)::int FROM organizations WHERE org_type = 'donor') AS total_donors,
+        (SELECT COUNT(*)::int FROM food_listings) AS total_listings,
+        (SELECT COUNT(*)::int FROM food_listings WHERE status = 'available' AND expires_at > NOW()) AS available_listings,
+        (SELECT COUNT(*)::int FROM pickups p JOIN food_listings l ON l.id = p.listing_id WHERE l.status IN ('claimed', 'en_route', 'arrived')) AS pending_pickups,
+        (SELECT COUNT(*)::int FROM pickups p JOIN food_listings l ON l.id = p.listing_id WHERE l.status = 'completed') AS completed_pickups,
+        (SELECT COUNT(*)::int FROM volunteers WHERE is_online = TRUE) AS active_volunteers,
+        (SELECT COALESCE(SUM(meals_count), 0)::int FROM food_listings WHERE status = 'completed') AS total_meals_rescued
+    `);
+    const r = rows[0];
+    const rescued = Number(r.total_meals_rescued ?? 0);
+    return {
+      total_users: Number(r.total_users ?? 0),
+      total_organizations: Number(r.total_organizations ?? 0),
+      total_ngos: Number(r.total_ngos ?? 0),
+      total_donors: Number(r.total_donors ?? 0),
+      total_listings: Number(r.total_listings ?? 0),
+      available_listings: Number(r.available_listings ?? 0),
+      pending_pickups: Number(r.pending_pickups ?? 0),
+      completed_pickups: Number(r.completed_pickups ?? 0),
+      active_volunteers: Number(r.active_volunteers ?? 0),
+      total_meals_rescued: rescued,
+      co2_saved_kg: Number((rescued * 2.5).toFixed(1)),
+    };
+  }
+
   async expireOverdueListings(): Promise<string[]> {
     const { rows } = await this.pool.query(
       "UPDATE food_listings SET status = 'expired' WHERE status = 'available' AND expires_at <= NOW() RETURNING id"
