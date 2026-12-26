@@ -1,7 +1,15 @@
 node_modules/
 dist/
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.crt
 *.sqlite
 *.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
 *.log
 .DS_Store
