@@ -1,16 +1,16 @@
 import type { PoolConfig } from 'pg';
 
-if (process.env.DATABASE_URL) {
-  return {
-    connectionString: process.env.DATABASE_URL,
-    ssl: { rejectUnauthorized: false },
-    max: 10,
-    idleTimeoutMillis: 30_000,
-    connectionTimeoutMillis: 5_000,
-  };
-}
-
 export function buildPgPoolConfig(): PoolConfig {
+  if (process.env.DATABASE_URL) {
+    return {
+      connectionString: process.env.DATABASE_URL,
+      ssl: { rejectUnauthorized: false },
+      max: 10,
+      idleTimeoutMillis: 30_000,
+      connectionTimeoutMillis: 5_000,
+    };
+  }
+
   const host = process.env.DB_HOST?.trim() || 'localhost';
   const port = Number(process.env.DB_PORT || 5432);
   const database = process.env.DB_NAME?.trim() || 'foodconserve_db';
@@ -34,5 +34,14 @@ export function buildPgPoolConfig(): PoolConfig {
 }
 
 export function formatPgTarget(config: PoolConfig): string {
+  if (config.connectionString) {
+    try {
+      const url = new URL(config.connectionString);
+      return `${url.username || 'postgres'}@${url.hostname}:${url.port || 5432}${url.pathname}`;
+    } catch {
+      return 'DATABASE_URL';
+    }
+  }
+
   return `${config.user ?? 'postgres'}@${config.host ?? 'localhost'}:${config.port ?? 5432}/${config.database ?? 'foodconserve_db'}`;
 }
