@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Pool, type PoolConfig } from 'pg';
 import { formatPgTarget } from './config.js';
-import { runMigrations } from './migrate.js';
 import type {
   FoodListingView,
   ImpactSummary,
@@ -46,10 +45,27 @@ export class PgStore implements Store {
         `Failed to connect to PostgreSQL (${this.target}): ${err instanceof Error ? err.message : String(err)}`
       );
     }
-    const executed = await runMigrations(this.pool);
-    if (executed.length > 0) {
-      console.log(`Applied ${executed.length} PostgreSQL migration(s): ${executed.join(', ')}`);
+
+    const requiredTables = [
+      'users',
+      'organizations',
+      'volunteers',
+      'food_listings',
+      'pickups',
+      'saved_items',
+    ];
+    const { rows } = await this.pool.query<{ tablename: string }>(
+      `SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename = ANY($1::text[])`,
+      [requiredTables]
+    );
+    const present = new Set(rows.map((r) => r.tablename));
+    const missing = requiredTables.filter((t) => !present.has(t));
+    if (missing.length > 0) {
+      throw new Error(
+        `PostgreSQL database (${this.target}) is missing required table(s): ${missing.join(', ')}`
+      );
     }
+
     console.log(`Connected to PostgreSQL (${this.target}).`);
   }
 
