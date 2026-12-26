@@ -28,6 +28,9 @@ export async function createApp(store: Store, options?: { enableCron?: boolean }
     )
   );
   app.use(express.json());
+  app.get('/', (_req, res) => {
+    res.json({ status: 'ok', service: 'AnnaSetu API' });
+  });
 
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok', service: 'food-donation-connect' });
