@@ -1,5 +1,15 @@
 import type { PoolConfig } from 'pg';
 
+if (process.env.DATABASE_URL) {
+  return {
+    connectionString: process.env.DATABASE_URL,
+    ssl: { rejectUnauthorized: false },
+    max: 10,
+    idleTimeoutMillis: 30_000,
+    connectionTimeoutMillis: 5_000,
+  };
+}
+
 export function buildPgPoolConfig(): PoolConfig {
   const host = process.env.DB_HOST?.trim() || 'localhost';
   const port = Number(process.env.DB_PORT || 5432);
