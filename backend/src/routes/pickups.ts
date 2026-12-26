@@ -8,6 +8,15 @@ export function createPickupsRouter(store: Store, hub: RealtimeHub) {
   const router = Router();
   const requireAuth = createAuthMiddleware(store);
 
+  async function assertPickupAccess(pickupId: string, userId: string): Promise<'ok' | 'not_found' | 'forbidden'> {
+    const pickup = await store.getPickupById(pickupId);
+    if (!pickup) return 'not_found';
+    const orgs = await store.getUserOrganizations(userId);
+    const orgIds = new Set(orgs.map((o) => o.id));
+    if (orgIds.has(pickup.donor_org_id) || orgIds.has(pickup.ngo_org_id)) return 'ok';
+    return 'forbidden';
+  }
+
   router.get('/pickups/my-pickups', requireAuth, async (req, res) => {
     try {
       const pickups = await store.getMyPickups(req.user!.id, req.user!.active_role);
@@ -19,6 +28,15 @@ export function createPickupsRouter(store: Store, hub: RealtimeHub) {
 
   router.post('/pickups/:id/verify-otp', requireAuth, async (req, res) => {
     try {
+      const access = await assertPickupAccess(String(req.params.id), req.user!.id);
+      if (access === 'not_found') {
+        res.status(404).json({ error: 'Pickup not found' });
+        return;
+      }
+      if (access === 'forbidden') {
+        res.status(403).json({ error: 'Not authorized to verify this pickup' });
+        return;
+      }
       const { otp } = req.body ?? {};
       if (!otp || !/^\d{4}$/.test(String(otp).trim())) {
         res.status(400).json({ error: 'Please enter a valid 4-digit OTP' });
@@ -40,6 +58,15 @@ export function createPickupsRouter(store: Store, hub: RealtimeHub) {
 
   router.post('/pickups/:id/resend-otp', requireAuth, async (req, res) => {
     try {
+      const access = await assertPickupAccess(String(req.params.id), req.user!.id);
+      if (access === 'not_found') {
+        res.status(404).json({ error: 'Pickup not found' });
+        return;
+      }
+      if (access === 'forbidden') {
+        res.status(403).json({ error: 'Not authorized to update this pickup OTP' });
+        return;
+      }
       const otp = generateOtp4();
       const otpExpiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
       const pickup = await store.resendPickupOtp(String(req.params.id), otp, otpExpiresAt);
@@ -58,6 +85,15 @@ export function createPickupsRouter(store: Store, hub: RealtimeHub) {
 
   router.post('/pickups/:id/status', requireAuth, async (req, res) => {
     try {
+      const access = await assertPickupAccess(String(req.params.id), req.user!.id);
+      if (access === 'not_found') {
+        res.status(404).json({ error: 'Pickup not found' });
+        return;
+      }
+      if (access === 'forbidden') {
+        res.status(403).json({ error: 'Not authorized to update this pickup status' });
+        return;
+      }
       const { status } = req.body ?? {};
       if (status !== 'en_route' && status !== 'arrived') {
         res.status(400).json({ error: 'status must be en_route or arrived' });
@@ -79,6 +115,15 @@ export function createPickupsRouter(store: Store, hub: RealtimeHub) {
 
   router.post('/pickups/:id/simulate-move', requireAuth, async (req, res) => {
     try {
+      const access = await assertPickupAccess(String(req.params.id), req.user!.id);
+      if (access === 'not_found') {
+        res.status(404).json({ error: 'Pickup not found' });
+        return;
+      }
+      if (access === 'forbidden') {
+        res.status(403).json({ error: 'Not authorized for this pickup' });
+        return;
+      }
       const pickup = await store.getPickupById(String(req.params.id));
       if (!pickup || !pickup.volunteer_id) {
         res.status(404).json({ error: 'Pickup with assigned volunteer not found' });

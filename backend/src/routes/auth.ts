@@ -34,6 +34,10 @@ export function createAuthRouter(store: Store) {
         res.status(400).json({ error: 'full_name, password, and email or phone are required' });
         return;
       }
+      if (String(password).length < 6) {
+        res.status(400).json({ error: 'Password must be at least 6 characters' });
+        return;
+      }
 
       const contact = (email || phone).trim();
       const existing = await store.findUserByContact(contact);
@@ -43,7 +47,7 @@ export function createAuthRouter(store: Store) {
       }
 
       const role: UserRole = active_role === 'ngo' || active_role === 'volunteer' ? active_role : 'donor';
-      const password_hash = await bcrypt.hash(String(password), 8);
+      const password_hash = await bcrypt.hash(String(password), 10);
 
       const { user, organizations } = await store.createUser({
         full_name: String(full_name).trim(),

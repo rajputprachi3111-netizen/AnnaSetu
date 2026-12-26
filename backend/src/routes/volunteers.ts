@@ -23,8 +23,8 @@ export function createVolunteersRouter(store: Store) {
   router.post('/volunteers', requireAuth, async (req, res) => {
     try {
       const { full_name, phone, email, lat, lng } = req.body ?? {};
-      if (!full_name) {
-        res.status(400).json({ error: 'full_name is required' });
+      if (!full_name || (!phone && !email)) {
+        res.status(400).json({ error: 'full_name and either phone or email are required' });
         return;
       }
       let ngoOrg = await store.getPrimaryOrganization(req.user!.id, 'ngo');
@@ -45,12 +45,27 @@ export function createVolunteersRouter(store: Store) {
       });
       res.status(201).json({ volunteer });
     } catch (err) {
+      const code = (err as { code?: string }).code;
+      if (code === '23505') {
+        res.status(409).json({ error: 'A volunteer with this phone or email already exists' });
+        return;
+      }
       res.status(500).json({ error: (err as Error).message });
     }
   });
 
   router.patch('/volunteers/:id/status', requireAuth, async (req, res) => {
     try {
+      const ngoOrg = await store.getPrimaryOrganization(req.user!.id, 'ngo');
+      if (!ngoOrg) {
+        res.status(403).json({ error: 'NGO organization required to update volunteer status' });
+        return;
+      }
+      const existingList = await store.listVolunteers(ngoOrg.id);
+      if (!existingList.some((v) => v.id === String(req.params.id))) {
+        res.status(404).json({ error: 'Volunteer not found in your organization' });
+        return;
+      }
       const { is_online } = req.body ?? {};
       const volunteer = await store.toggleVolunteerOnline(String(req.params.id), Boolean(is_online));
       if (!volunteer) {

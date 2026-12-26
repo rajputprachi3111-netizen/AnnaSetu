@@ -18,7 +18,14 @@ export async function createApp(store: Store, options?: { enableCron?: boolean }
   const httpServer = http.createServer(app);
   const hub = setupSocket(httpServer, store);
 
-  app.use(cors());
+  const corsOrigin = process.env.CORS_ORIGIN?.trim();
+  app.use(
+    cors(
+      corsOrigin
+        ? { origin: corsOrigin.split(',').map((s) => s.trim()), credentials: true }
+        : { origin: true, credentials: true }
+    )
+  );
   app.use(express.json());
 
   app.get('/api/health', (_req, res) => {
@@ -31,6 +38,15 @@ export async function createApp(store: Store, options?: { enableCron?: boolean }
   app.use('/api', createVolunteersRouter(store));
   app.use('/api', createSavedRouter(store));
   app.use('/api', createImpactRouter(store));
+
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found' });
+  });
+
+  app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    console.error('Unhandled API error:', err.message);
+    res.status(500).json({ error: 'Internal server error' });
+  });
 
   const cronTask = options?.enableCron !== false ? startExpiryCron(store) : null;
 

@@ -26,16 +26,26 @@ export function createListingsRouter(store: Store, hub: RealtimeHub) {
       let donorOrgId: string | undefined;
       if (mine === 'true') {
         const donorOrg = await store.getPrimaryOrganization(req.user!.id, 'donor');
-        donorOrgId = donorOrg?.id;
+        if (!donorOrg) {
+          res.json({ listings: [] });
+          return;
+        }
+        donorOrgId = donorOrg.id;
       }
 
+      const parseOptNum = (v: unknown): number | undefined => {
+        if (v === undefined || v === '') return undefined;
+        const n = Number(v);
+        return Number.isFinite(n) ? n : undefined;
+      };
+
       const listings = await store.listListings({
-        lat: lat !== undefined ? Number(lat) : undefined,
-        lng: lng !== undefined ? Number(lng) : undefined,
-        radius_meters: radius_meters !== undefined ? Number(radius_meters) : undefined,
+        lat: parseOptNum(lat),
+        lng: parseOptNum(lng),
+        radius_meters: parseOptNum(radius_meters),
         veg_only: veg_only === 'true',
-        expiring_within_mins: expiring_within_mins !== undefined ? Number(expiring_within_mins) : undefined,
-        min_meals: min_meals !== undefined ? Number(min_meals) : undefined,
+        expiring_within_mins: parseOptNum(expiring_within_mins),
+        min_meals: parseOptNum(min_meals),
         search: typeof search === 'string' ? search : undefined,
         donor_org_id: donorOrgId,
         status: typeof status === 'string' ? (status as ListingStatus | 'all') : undefined,
