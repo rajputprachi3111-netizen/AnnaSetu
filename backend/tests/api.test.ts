@@ -334,5 +334,114 @@ describe('AnnaSetu API Integration (PostgreSQL)', () => {
     assert.equal(impact.status, 200);
     assert.equal(impact.data.summary.meals_rescued, 40);
     assert.equal(impact.data.summary.co2_saved_kg, 100);
+
+    // Dashboard stats return live PostgreSQL aggregates
+    const dash = await api<{ stats: { completed_pickups: number; total_meals_rescued: number } }>(
+      '/impact/dashboard',
+      { token: winnerToken }
+    );
+    assert.equal(dash.status, 200);
+    assert.ok(dash.data.stats.completed_pickups >= 1);
+    assert.ok(dash.data.stats.total_meals_rescued >= 40);
+  });
+
+  it('supports extended profile, password, organization, listing CRUD, volunteer location, and pickup assignment APIs', async () => {
+    const donorLogin = await api<{ accessToken: string }>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ contact: donorEmail, password: 'TestPassword123!' }),
+    });
+    const donorToken = donorLogin.data.accessToken;
+
+    const ngoLogin = await api<{ accessToken: string }>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ contact: ngoEmail, password: 'TestPassword123!' }),
+    });
+    const ngoToken = ngoLogin.data.accessToken;
+
+    // Profile update & retrieval
+    const profPatch = await api<{ user: { full_name: string } }>('/users/profile', {
+      method: 'PATCH',
+      token: donorToken,
+      body: JSON.stringify({ full_name: 'Updated Donor Name' }),
+    });
+    assert.equal(profPatch.status, 200);
+    assert.equal(profPatch.data.user.full_name, 'Updated Donor Name');
+
+    // Change password & revert back
+    const pwChange = await api('/auth/change-password', {
+      method: 'PATCH',
+      token: donorToken,
+      body: JSON.stringify({ current_password: 'TestPassword123!', new_password: 'NewPassword456!' }),
+    });
+    assert.equal(pwChange.status, 200);
+    const pwBad = await api('/auth/change-password', {
+      method: 'PATCH',
+      token: donorToken,
+      body: JSON.stringify({ current_password: 'wrong', new_password: 'AnotherPassword!' }),
+    });
+    assert.equal(pwBad.status, 401);
+
+    // Logout confirmation
+    const logout = await api('/auth/logout', { method: 'POST', token: donorToken });
+    assert.equal(logout.status, 200);
+
+    // Organization discovery & detail
+    const orgs = await api<{ organizations: { id: string; distance_meters: number }[] }>(
+      '/organizations?org_type=ngo&lat=30.5835&lng=74.8255&radius_meters=10000',
+      { token: donorToken }
+    );
+    assert.equal(orgs.status, 200);
+    assert.ok(orgs.data.organizations.length >= 1);
+
+    const orgDetail = await api<{ organization: { id: string } }>(
+      `/organizations/${orgs.data.organizations[0].id}`,
+      { token: donorToken }
+    );
+    assert.equal(orgDetail.status, 200);
+
+    const badUuid = await api('/organizations/not-a-uuid', { token: donorToken });
+    assert.equal(badUuid.status, 400);
+
+    // Listing PATCH & DELETE
+    const temp = await api<{ listing: { id: string } }>('/listings', {
+      method: 'POST',
+      token: donorToken,
+      body: JSON.stringify({ title: 'Temp Batch', meals_count: 10, food_category: 'veg' }),
+    });
+    assert.equal(temp.status, 201);
+    const tempId = temp.data.listing.id;
+
+    const patched = await api<{ listing: { title: string; status: string } }>(`/listings/${tempId}`, {
+      method: 'PATCH',
+      token: donorToken,
+      body: JSON.stringify({ title: 'Temp Batch Renamed', status: 'cancelled' }),
+    });
+    assert.equal(patched.status, 200);
+    assert.equal(patched.data.listing.title, 'Temp Batch Renamed');
+    assert.equal(patched.data.listing.status, 'cancelled');
+
+    const deleted = await api(`/listings/${tempId}`, { method: 'DELETE', token: donorToken });
+    assert.equal(deleted.status, 200);
+
+    // Volunteer location & pickups
+    const vols = await api<{ volunteers: { id: string }[] }>('/volunteers', { token: ngoToken });
+    assert.ok(vols.data.volunteers.length >= 1);
+    const volId = vols.data.volunteers[0].id;
+
+    const locUpdate = await api<{ volunteer: { lat: number; lng: number } }>(
+      `/volunteers/${volId}/location`,
+      {
+        method: 'PATCH',
+        token: ngoToken,
+        body: JSON.stringify({ lat: 30.582, lng: 74.823 }),
+      }
+    );
+    assert.equal(locUpdate.status, 200);
+    assert.equal(locUpdate.data.volunteer.lat, 30.582);
+
+    const volPickups = await api<{ pickups: unknown[] }>(`/volunteers/${volId}/pickups`, {
+      token: ngoToken,
+    });
+    assert.equal(volPickups.status, 200);
   });
 });
