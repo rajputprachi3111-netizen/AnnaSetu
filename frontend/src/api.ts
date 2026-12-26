@@ -14,9 +14,22 @@ import type {
 
 const TOKEN_KEY = 'fdc_access_token';
 const REFRESH_KEY = 'fdc_refresh_token';
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/+$/, '');
+const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || undefined;
+
+let onUnauthorized: (() => void) | null = null;
+let refreshPromise: Promise<string | null> | null = null;
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  onUnauthorized = handler;
+}
 
 export function getStoredToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
+}
+
+export function getStoredRefreshToken(): string | null {
+  return localStorage.getItem(REFRESH_KEY);
 }
 
 export function setStoredTokens(accessToken: string, refreshToken?: string): void {
@@ -29,9 +42,36 @@ export function clearStoredTokens(): void {
   localStorage.removeItem(REFRESH_KEY);
 }
 
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+async function tryRefreshAccessToken(): Promise<string | null> {
+  const refreshToken = getStoredRefreshToken();
+  if (!refreshToken) return null;
+
+  if (!refreshPromise) {
+    refreshPromise = (async () => {
+      try {
+        const res = await fetch(`${API_BASE_URL}/auth/refresh`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refreshToken }),
+        });
+        if (!res.ok) return null;
+        const body = (await res.json()) as { accessToken?: string; refreshToken?: string };
+        if (!body.accessToken) return null;
+        setStoredTokens(body.accessToken, body.refreshToken);
+        return body.accessToken;
+      } catch {
+        return null;
+      } finally {
+        refreshPromise = null;
+      }
+    })();
+  }
+  return refreshPromise;
+}
+
+async function request<T>(path: string, options: RequestInit = {}, canRetry = true): Promise<T> {
   const token = getStoredToken();
-  const res = await fetch(`/api${path}`, {
+  const res = await fetch(`${API_BASE_URL}${path}`, {
     ...options,
     headers: {
       'Content-Type': 'application/json',
@@ -39,6 +79,22 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
       ...(options.headers || {}),
     },
   });
+
+  if (
+    res.status === 401 &&
+    canRetry &&
+    !path.startsWith('/auth/login') &&
+    !path.startsWith('/auth/register') &&
+    !path.startsWith('/auth/refresh')
+  ) {
+    const newAccessToken = await tryRefreshAccessToken();
+    if (newAccessToken) {
+      return request<T>(path, options, false);
+    }
+    clearStoredTokens();
+    onUnauthorized?.();
+  }
+
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(body.error || `Request failed (${res.status})`);
@@ -224,7 +280,7 @@ export const api = {
 };
 
 export function createRealtimeSocket(): Socket {
-  return io({
+  return io(SOCKET_URL, {
     transports: ['websocket', 'polling'],
   });
 }

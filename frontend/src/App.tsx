@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Socket } from 'socket.io-client';
-import { api, clearStoredTokens, createRealtimeSocket, getStoredToken, setStoredTokens } from './api';
+import {
+  api,
+  clearStoredTokens,
+  createRealtimeSocket,
+  getStoredToken,
+  setStoredTokens,
+  setUnauthorizedHandler,
+} from './api';
 import { AuthOnboarding } from './components/AuthOnboarding';
 import { DonorPortal } from './components/DonorPortal';
 import { NgoPortal } from './components/NgoPortal';
@@ -57,13 +64,37 @@ export function App() {
     setVolunteers(volRes.volunteers);
   }, []);
 
+  const handleLogout = useCallback(() => {
+    clearStoredTokens();
+    setUser(null);
+    setOrganizations([]);
+    setListings([]);
+    setPickups([]);
+    setVolunteers([]);
+    setImpact(null);
+    setLiveVolunteerPos(null);
+    setSimulatingPickupId(null);
+  }, []);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      handleLogout();
+      notify('Your session expired. Please sign in again.');
+    });
+    return () => setUnauthorizedHandler(null);
+  }, [handleLogout, notify]);
+
   const refresh = useCallback(async () => {
     if (!user) return;
-    const me = await api.me();
-    setUser(me.user);
-    setOrganizations(me.organizations);
-    await loadWorkspaceData(me.user, me.organizations);
-  }, [user, loadWorkspaceData]);
+    try {
+      const me = await api.me();
+      setUser(me.user);
+      setOrganizations(me.organizations);
+      await loadWorkspaceData(me.user, me.organizations);
+    } catch (err) {
+      notify((err as Error).message);
+    }
+  }, [user, loadWorkspaceData, notify]);
 
   useEffect(() => {
     async function bootstrap() {
@@ -151,16 +182,6 @@ export function App() {
       enabled: next !== null,
     });
     notify(next ? 'Simulating live volunteer GPS movement...' : 'GPS simulation paused.');
-  }
-
-  function handleLogout() {
-    clearStoredTokens();
-    setUser(null);
-    setOrganizations([]);
-    setListings([]);
-    setPickups([]);
-    setVolunteers([]);
-    setImpact(null);
   }
 
   if (booting) {

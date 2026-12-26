@@ -119,8 +119,8 @@ export function NgoPortal({
     try {
       const data = await api.getSaved();
       setSavedData(data);
-    } catch {
-      // ignore
+    } catch (err) {
+      onNotify((err as Error).message || 'Failed to load saved items.');
     }
   }
 
@@ -608,6 +608,7 @@ export function NgoPortal({
                           onChange={(e) => setSelectedVolunteerId(e.target.value)}
                           className="w-full min-h-12 px-3.5 rounded-xl border border-[#EAE2D6] bg-white text-sm"
                         >
+                          <option value="">Unassigned (assign later)</option>
                           {volunteers.map((v) => (
                             <option key={v.id} value={v.id}>
                               {v.full_name} ({v.is_online ? 'Online' : 'Offline'} • {formatDistance(v.distance_meters)})
@@ -705,9 +706,13 @@ export function NgoPortal({
                                   <button
                                     type="button"
                                     onClick={async () => {
-                                      await api.resendOtp(p.id);
-                                      await onRefresh();
-                                      onNotify(`New 4-digit OTP generated for #${p.order_code}.`);
+                                      try {
+                                        await api.resendOtp(p.id);
+                                        await onRefresh();
+                                        onNotify(`New 4-digit OTP generated for #${p.order_code}.`);
+                                      } catch (err) {
+                                        onNotify((err as Error).message);
+                                      }
                                     }}
                                     className="mt-1.5 text-xs font-semibold text-[#D95D39] inline-flex items-center gap-1 hover:underline"
                                   >
@@ -724,9 +729,13 @@ export function NgoPortal({
                                 <button
                                   type="button"
                                   onClick={async () => {
-                                    await api.updatePickupStatus(p.id, 'arrived');
-                                    await onRefresh();
-                                    onNotify(`Marked arrived at ${p.donor_name}`);
+                                    try {
+                                      await api.updatePickupStatus(p.id, 'arrived');
+                                      await onRefresh();
+                                      onNotify(`Marked arrived at ${p.donor_name}`);
+                                    } catch (err) {
+                                      onNotify((err as Error).message);
+                                    }
                                   }}
                                   className="min-h-11 px-3.5 rounded-xl border border-[#EAE2D6] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#FBF8F3]"
                                 >
@@ -912,8 +921,12 @@ export function NgoPortal({
                     <button
                       type="button"
                       onClick={async () => {
-                        await api.toggleVolunteerStatus(v.id, !v.is_online);
-                        await onRefresh();
+                        try {
+                          await api.toggleVolunteerStatus(v.id, !v.is_online);
+                          await onRefresh();
+                        } catch (err) {
+                          onNotify((err as Error).message);
+                        }
                       }}
                       className={`min-h-10 px-3.5 rounded-xl text-xs font-semibold border ${
                         v.is_online
@@ -1003,6 +1016,7 @@ export function NgoPortal({
               <label className="block text-sm font-semibold mb-1">Phone Number</label>
               <input
                 type="tel"
+                required
                 value={volPhone}
                 onChange={(e) => setVolPhone(e.target.value)}
                 placeholder="+91 98765 11223"

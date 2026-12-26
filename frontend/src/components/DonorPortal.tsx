@@ -15,7 +15,7 @@ import {
   Star,
   User as UserIcon,
 } from 'lucide-react';
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { api, formatTimeRemaining } from '../api';
 import type { FoodCategory, FoodListing, ImpactSummary, Organization, Pickup, User } from '../types';
 import { OtpDialog } from './OtpDialog';
@@ -77,6 +77,13 @@ export function DonorPortal({
   const [orgFssai, setOrgFssai] = useState(donorOrg?.reg_or_fssai_no || '');
   const [orgAddress, setOrgAddress] = useState(donorOrg?.address || '');
   const [savingOrg, setSavingOrg] = useState(false);
+
+  useEffect(() => {
+    setOrgName(donorOrg?.name || user.full_name);
+    setOrgFssai(donorOrg?.reg_or_fssai_no || '');
+    setOrgAddress(donorOrg?.address || '');
+    if (donorOrg?.address) setPickupAddress(donorOrg.address);
+  }, [donorOrg?.id, donorOrg?.name, donorOrg?.reg_or_fssai_no, donorOrg?.address, user.full_name]);
 
   const titleId = useId();
   const mealsId = useId();
