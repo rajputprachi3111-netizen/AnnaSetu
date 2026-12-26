@@ -2,20 +2,23 @@
 @import "leaflet/dist/leaflet.css";
 
 :root {
-  --fdc-cream: #FBF8F3;
-  --fdc-card: #FFFFFF;
-  --fdc-border: #EAE2D6;
-  --fdc-ink: #1E1B18;
-  --fdc-muted: #6B6259;
-  --fdc-terracotta: #D95D39;
-  --fdc-terracotta-dark: #C24D2B;
-  --fdc-forest: #1F6E43;
-  --fdc-forest-soft: #E8F5EE;
+  --as-canvas: #F7F4EF;
+  --as-cream: #FBF7F0;
+  --as-card: #FFFFFF;
+  --as-border: #EAE4DC;
+  --as-ink: #1F2421;
+  --as-muted: #5C6460;
+  --as-terracotta: #D95D39;
+  --as-terracotta-dark: #C94D2B;
+  --as-peach: #FDF1EC;
+  --as-forest: #2D6A4F;
+  --as-mint: #EAF4EE;
+  --as-amber: #B7791F;
 }
 
 body {
-  background-color: var(--fdc-cream);
-  color: var(--fdc-ink);
+  background-color: var(--as-canvas);
+  color: var(--as-ink);
   font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
 }
 
@@ -31,8 +34,8 @@ dialog:modal {
 }
 
 dialog::backdrop {
-  background: rgba(30, 27, 24, 0.55);
-  backdrop-filter: blur(3px);
+  background: rgba(31, 36, 33, 0.55);
+  backdrop-filter: blur(4px);
   overflow: hidden;
   overscroll-behavior: contain;
 }
@@ -47,7 +50,7 @@ select:user-invalid {
 
 input:user-valid,
 textarea:user-valid {
-  border-color: #1F6E43;
+  border-color: #2D6A4F;
 }
 
 .visually-hidden {
@@ -62,7 +65,6 @@ textarea:user-valid {
   white-space: nowrap;
 }
 
-/* Leaflet custom pin reset */
 .fdc-pin {
   background: transparent;
   border: none;

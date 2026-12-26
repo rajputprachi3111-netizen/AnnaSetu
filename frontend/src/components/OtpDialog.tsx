@@ -72,10 +72,10 @@ export function OtpDialog({
         if (e.target === dialogRef.current) onClose();
       }}
     >
-      <div className="bg-white rounded-2xl border border-[#EAE2D6] shadow-2xl p-6 text-[#1E1B18]">
+      <div className="bg-white rounded-2xl border border-[#EAE4DC] shadow-2xl p-6 text-[#1F2421]">
         <div className="flex items-start justify-between gap-3 mb-4">
           <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-xl bg-[#E8F5EE] text-[#1F6E43] flex items-center justify-center shrink-0">
+            <div className="w-11 h-11 rounded-xl bg-[#EAF4EE] text-[#2D6A4F] flex items-center justify-center shrink-0">
               <ShieldCheck className="w-6 h-6" />
             </div>
             <div>
@@ -91,17 +91,17 @@ export function OtpDialog({
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="min-h-11 min-w-11 flex items-center justify-center rounded-xl text-[#6B6259] hover:bg-[#FBF8F3]"
+            className="min-h-11 min-w-11 flex items-center justify-center rounded-xl text-[#5C6460] hover:bg-[#F7F4EF]"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {subtitle && <p className="text-sm text-[#6B6259] mb-4">{subtitle}</p>}
+        {subtitle && <p className="text-sm text-[#5C6460] mb-4">{subtitle}</p>}
 
         {expectedHint && (
-          <div className="mb-4 rounded-xl bg-[#FBF8F3] border border-[#EAE2D6] px-3.5 py-2.5 text-xs text-[#6B6259]">
-            Demo active OTP: <strong className="text-[#1E1B18] tracking-widest font-mono">{expectedHint}</strong>
+          <div className="mb-4 rounded-xl bg-[#FBF7F0] border border-[#EAE4DC] px-3.5 py-2.5 text-xs text-[#5C6460]">
+            Active OTP: <strong className="text-[#1F2421] tracking-widest font-mono">{expectedHint}</strong>
           </div>
         )}
 
@@ -128,7 +128,7 @@ export function OtpDialog({
               aria-invalid={error ? 'true' : 'false'}
               aria-describedby={error ? errorId : undefined}
               placeholder="e.g. 4821"
-              className="w-full min-h-12 px-4 py-3 text-center text-2xl font-mono font-bold tracking-[0.5em] rounded-xl border border-[#EAE2D6] focus:outline-2 focus:outline-[#D95D39]"
+              className="w-full min-h-12 px-4 py-3 text-center text-2xl font-mono font-bold tracking-[0.5em] rounded-xl border border-[#EAE4DC] focus:outline-2 focus:outline-[#D95D39]"
             />
             {error && (
               <p id={errorId} role="status" className="mt-2 text-sm text-[#D93025] font-medium">
@@ -141,14 +141,14 @@ export function OtpDialog({
             <button
               type="button"
               onClick={onClose}
-              className="min-h-12 px-4 py-2.5 rounded-xl border border-[#EAE2D6] text-sm font-semibold text-[#6B6259] hover:bg-[#FBF8F3]"
+              className="min-h-12 px-4 py-2.5 rounded-xl border border-[#EAE4DC] text-sm font-semibold text-[#5C6460] hover:bg-[#F7F4EF]"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={submitting}
-              className="min-h-12 px-5 py-2.5 rounded-xl bg-[#1F6E43] hover:bg-[#175533] text-white text-sm font-semibold inline-flex items-center gap-2 disabled:opacity-60"
+              className="min-h-12 px-5 py-2.5 rounded-xl bg-[#2D6A4F] hover:bg-[#23543E] text-white text-sm font-semibold inline-flex items-center gap-2 disabled:opacity-60"
             >
               <CheckCircle2 className="w-4 h-4" />
               {submitting ? 'Verifying...' : 'Confirm Handover'}

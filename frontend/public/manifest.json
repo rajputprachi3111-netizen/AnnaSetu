@@ -1,0 +1,9 @@
+{
+  "name": "Anna Setu — Food Donation Connect",
+  "short_name": "Anna Setu",
+  "description": "Share surplus, stop waste. Real-time surplus food rescue.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FBF7F0",
+  "theme_color": "#D95D39"
+}

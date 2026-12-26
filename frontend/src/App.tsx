@@ -9,6 +9,7 @@ import {
   setUnauthorizedHandler,
 } from './api';
 import { AuthOnboarding } from './components/AuthOnboarding';
+import { ConsentDialog } from './components/ConsentDialog';
 import { DonorPortal } from './components/DonorPortal';
 import { NgoPortal } from './components/NgoPortal';
 import type { FoodListing, ImpactSummary, Organization, Pickup, User, UserRole, Volunteer } from './types';
@@ -167,7 +168,7 @@ export function App() {
       setUser(res.user);
       setOrganizations(res.organizations);
       await loadWorkspaceData(res.user, res.organizations);
-      notify(`Switched to ${targetRole === 'donor' ? 'Donor' : 'NGO / Volunteer'} Mode`);
+      notify(`Switched to ${targetRole === 'donor' ? 'Donor' : 'NGO'} Mode`);
     } catch (err) {
       notify((err as Error).message);
     }
@@ -186,21 +187,9 @@ export function App() {
 
   if (booting) {
     return (
-      <div className="min-h-dvh bg-[#FBF8F3] flex items-center justify-center text-sm font-semibold text-[#6B6259]">
-        Loading Food Donation Connect...
+      <div className="min-h-dvh bg-[#FBF7F0] flex items-center justify-center text-sm font-semibold text-[#5C6460]">
+        Loading Anna Setu…
       </div>
-    );
-  }
-
-  if (!user) {
-    return (
-      <AuthOnboarding
-        onSuccess={async (loggedUser, orgs) => {
-          setUser(loggedUser);
-          setOrganizations(orgs);
-          await loadWorkspaceData(loggedUser, orgs);
-        }}
-      />
     );
   }
 
@@ -214,7 +203,17 @@ export function App() {
 
   return (
     <>
-      {user.active_role === 'donor' ? (
+      <ConsentDialog />
+
+      {!user ? (
+        <AuthOnboarding
+          onSuccess={async (loggedUser, orgs) => {
+            setUser(loggedUser);
+            setOrganizations(orgs);
+            await loadWorkspaceData(loggedUser, orgs);
+          }}
+        />
+      ) : user.active_role === 'donor' ? (
         <DonorPortal
           user={user}
           donorOrg={donorOrg}
@@ -249,7 +248,7 @@ export function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-20 md:bottom-6 right-4 z-50 max-w-sm rounded-2xl bg-[#1E1B18] text-white px-4 py-3 text-xs sm:text-sm font-semibold shadow-xl border border-white/10"
+          className="fixed bottom-20 lg:bottom-6 right-4 z-50 max-w-sm rounded-2xl bg-[#1F2421] text-white px-4 py-3 text-xs sm:text-sm font-semibold shadow-xl border border-white/10"
         >
           {toast}
         </div>
